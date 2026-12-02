@@ -1,0 +1,99 @@
+# {{ project_name }} : consignes pour les agents
+
+API FastAPI en architecture hexagonale + frontend React. Détails et démarrage : `README.md`.
+Décisions d'architecture et leurs raisons : `docs/adr/` (une décision par fichier, format MADR).
+
+## Stack
+
+- `backend/` : Python 3.13, FastAPI, SQLAlchemy 2 async, Pydantic v2, Alembic, géré avec uv.
+  Paquet `backend/src/{{ python_module }}/`.
+- `frontend/` : React, Vite, TypeScript strict, keycloak-js, Vitest + Testing Library.
+- `docker-compose.yml` : PostgreSQL, Keycloak (realm `{{ project_slug }}` importé), backend, frontend.
+
+## Commandes
+
+- `just check-fast` : lint + typage + architecture, en quelques secondes. À lancer après chaque modification.
+- `just check` : tout, tests compris (Docker requis pour les tests d'intégration). C'est ce que lance la CI.
+- `just fix` : formatage, ordre des imports, lint auto-corrigeable.
+- `just test-backend` / `just test-frontend` : une seule moitié des tests.
+- Migration : `docker compose exec backend alembic revision --autogenerate -m "<module>"`.
+
+Chaque recette du `justfile` est une commande simple, identique sous sh et PowerShell : la logique
+conditionnelle va dans un script Python de `scripts/`, vérifié par Ruff et Pyright strict.
+
+## Couches et règles d'import
+
+Backend, de l'extérieur vers l'intérieur : `api` → `infrastructure` → `application` → `domain`.
+
+- `domain/` : entités et règles métier, Python pur. `application/` : cas d'usage et ports (`Protocol`).
+  `infrastructure/` : adapters (SQLAlchemy, Keycloak, config). `api/` : routers, schémas Pydantic.
+- Couches et imports interdits (domain sans aucune bibliothèque, application sans web ni persistance) :
+  import-linter (`just archi`, contrats dans `backend/pyproject.toml`).
+- `api/dependencies.py` est la composition root : seul endroit (avec `main.py`) qui branche les
+  adapters sur les ports.
+- Frontend : appels HTTP uniquement dans `src/api/`, `keycloak-js` uniquement dans `src/auth/`, pas de
+  cycle ni de module orphelin : dependency-cruiser (`.dependency-cruiser.cjs`) ; `fetch` hors de
+  `src/api/` : Biome.
+
+## Conventions de nommage
+
+- Identifiants en anglais ; docstrings, commentaires et messages d'erreur en français.
+- Formatage et ordre des imports : Ruff (backend) et Biome (frontend). Lignes de 100 caractères.
+- Backend, pour une entité `Item` du module `items` :
+  - `domain/items/entities.py` : `Item` (dataclass, `create()` / `update()` portent les règles) ;
+    `domain/items/errors.py` : `InvalidItemError(DomainValidationError)`, `ItemNotFoundError(NotFoundError)`.
+  - `application/ports/items.py` : `ItemRepository` ; `application/items/use_cases.py` : un cas d'usage
+    par classe (`CreateItem`, `ListItems`…) avec une méthode `execute()`, entrées en `CreateItemCommand`
+    (dataclass gelée).
+  - `infrastructure/db/` : `ItemModel` (dans `models.py`), `SqlAlchemyItemRepository`, mappers
+    `item_to_entity` / `item_to_model`.
+  - `api/` : `schemas/items.py` (`ItemWrite`, `ItemRead`, `ItemPageRead`), `routers/items.py`,
+    fournisseurs `get_create_item`… dans `dependencies.py`.
+  - Tests : `tests/<couche>/test_*.py` ; fakes `InMemory…` / `Fake…` dans `tests/fakes.py` ;
+    tests sur Postgres dans `tests/integration/`.
+- Frontend : `src/api/items.ts` (fonctions `listItems`, `createItem`… et leurs types) ; composants
+  `PascalCase.tsx` dans `src/features/items/` ; tests `*.test.tsx` à côté du fichier testé.
+
+## Ajouter un module
+
+1. `domain/<module>/` : entité + erreurs.
+2. `application/ports/<module>.py` : le repository (`Protocol`), exposé dans `UnitOfWork`.
+3. `application/<module>/use_cases.py`.
+4. `infrastructure/db/` : modèle dans `models.py`, mappers, repository, ajouté à `SqlAlchemyUnitOfWork`.
+5. `api/` : schémas, router, fournisseurs dans `dependencies.py` ; router inclus dans `main.py`.
+6. Migration Alembic (`tests/integration/test_migrations.py` échoue si modèles et migrations divergent).
+7. Tests unitaires avec les fakes, tests d'intégration ; côté frontend : `src/api/<module>.ts`,
+   puis `src/features/<module>/`.
+
+Couverture minimale par couche dans `backend/coverage-thresholds.toml` (90 % sur `domain/` et
+`application/`), appliquée par `scripts/coverage_gate.py`.
+
+## Interdits
+
+Chacun est vérifié par un outil ; corrigez la cause plutôt que de contourner le contrôle.
+
+- Logique métier dans un router : import-linter (contrat « routers », `just archi`). Un router n'importe
+  ni `domain`, ni `infrastructure`, ni SQLAlchemy : il traduit HTTP en commande, appelle un cas d'usage
+  et renvoie un schéma. Les règles vont dans `domain/`, l'orchestration dans `application/`.
+- `any` en TypeScript : Biome (`noExplicitAny` en erreur ; `tsc` strict refuse le `any` implicite).
+  Typez, ou utilisez `unknown` et rétrécissez.
+- Secrets en dur : gitleaks (hook pre-commit). La configuration passe par les variables d'environnement
+  (`infrastructure/config.py`, `backend/.env` non versionné). `frontend/.env` est versionné : configuration
+  publique uniquement. Les mots de passe de `docker-compose.yml` ne servent qu'en développement.
+- Désactiver un contrôle (`noqa`, `type: ignore`, `pyright: ignore`, `biome-ignore`, `@ts-ignore`,
+  `@ts-expect-error`) : `scripts/check_suppressions.py` (`just lint`, hook pre-commit, CI). Seul le code
+  généré (`frontend/src/api/generated/`) est exclu.
+- Modifier, supprimer ou renommer une migration Alembic déjà présente sur la branche cible :
+  `scripts/check_migrations.py` (CI, sur chaque PR). Ajoutez une nouvelle migration.
+- Baisser ou retirer un seuil de couverture (`backend/coverage-thresholds.toml`) :
+  `scripts/check_thresholds.py` (CI, sur chaque PR). Ajoutez des tests.
+
+## Hooks Claude Code (`.claude/settings.json`)
+
+- Après chaque modification de fichier, il est formaté : Ruff pour un `.py`, Biome pour un `.ts`/`.tsx`
+  (`scripts/hooks/format_file.py`). Un import inutilisé n'est pas retiré à ce moment-là.
+- Quand Claude termine sa réponse et que `git status` montre des modifications, `just check-fast` est
+  lancé ; en cas d'échec, les erreurs lui sont renvoyées pour qu'il les corrige, une seule fois
+  (`scripts/hooks/check_on_stop.py`). Dépôt git requis.
+- `.mcp.json` déclare Context7 : documentation à jour des bibliothèques, à consulter plutôt que de se
+  fier à sa mémoire sur une API qui évolue vite.

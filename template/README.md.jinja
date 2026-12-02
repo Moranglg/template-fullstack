@@ -3,6 +3,9 @@
 Application fullstack : API FastAPI (architecture hexagonale) + frontend React/Vite,
 authentification Keycloak, base PostgreSQL.
 
+Consignes pour les agents IA (et résumé des conventions) : `AGENTS.md`. Décisions
+d'architecture et leurs raisons : `docs/adr/`.
+
 ## Démarrer
 
 ```bash
@@ -69,6 +72,8 @@ Les dépendances ne vont que vers l'intérieur. C'est vérifié automatiquement 
 - `domain` n'importe ni `application`, ni `infrastructure`, ni `api`, ni aucune bibliothèque
   (FastAPI, SQLAlchemy, Pydantic…) ;
 - `application` n'importe ni `infrastructure`, ni `api`, ni bibliothèque web ou de persistance ;
+- `api/routers` n'importe ni `domain`, ni `infrastructure`, ni SQLAlchemy : un router appelle un
+  cas d'usage, la logique métier n'y entre pas ;
 - plus globalement : `api` → `infrastructure` → `application` → `domain`.
 
 Côté frontend, [dependency-cruiser](https://github.com/sverweij/dependency-cruiser)
@@ -113,8 +118,13 @@ Les tests d'intégration (`backend/tests/integration/`) démarrent un vrai Postg
 en local ; en CI (variable `CI` définie), ils échouent.
 
 Couverture : `just test-backend` exige 90 % sur `domain/` et sur `application/`, où vit la
-logique métier testée unitairement (`scripts/coverage_gate.py`). `infrastructure/` et `api/`
+logique métier testée unitairement (seuils dans `backend/coverage-thresholds.toml`, appliqués par
+`scripts/coverage_gate.py` ; une PR qui en baisse un échoue en CI : `scripts/check_thresholds.py`). `infrastructure/` et `api/`
 sont couvertes par les tests d'intégration : leur couverture est affichée, sans seuil.
+
+`just lint` refuse aussi tout contrôle désactivé dans le code (`noqa`, `type: ignore`,
+`pyright: ignore`, `biome-ignore`, `@ts-ignore`, `@ts-expect-error` :
+`scripts/check_suppressions.py`), hors code généré de `frontend/src/api/generated/`.
 
 Chaque recette du `justfile` est une seule commande (`uv run …`, `npm run …`) qui s'exécute à
 l'identique sous sh et sous PowerShell. Toute logique conditionnelle (par exemple `npm ci` en CI
@@ -129,7 +139,7 @@ uvx pre-commit install   # installe les hooks pre-commit et pre-push
 ```
 
 À chaque commit : [gitleaks](https://github.com/gitleaks/gitleaks) (secrets), contrôles de base
-des fichiers, Ruff, Pyright, import-linter, Biome, tsc, dependency-cruiser. À chaque push :
+des fichiers, aucun contrôle désactivé, Ruff, Pyright, import-linter, Biome, tsc, dependency-cruiser. À chaque push :
 pytest avec le seuil de couverture, et Vitest. Tout lancer : `uvx pre-commit run --all-files --hook-stage pre-push`.
 
 ### Hooks Claude Code
@@ -138,7 +148,9 @@ pytest avec le seuil de couverture, et Vitest. Tout lancer : `uvx pre-commit run
 
 ### Intégration continue
 
-`.github/workflows/ci.yml` lance `just check` et scanne les images de production avec
+`.github/workflows/ci.yml` lance `just check`, refuse sur une PR toute modification ou
+suppression d'une migration Alembic déjà présente sur la branche cible
+(`scripts/check_migrations.py` ; en ajouter une reste possible), et scanne les images de production avec
 [Trivy](https://trivy.dev) (échec sur toute vulnérabilité CRITICAL/HIGH corrigeable). Pour
 empêcher un merge en cas d'échec, rendez les checks obligatoires dans la règle de protection
 de la branche `main` (Settings > Branches).

@@ -25,6 +25,9 @@
     "enabled": true,
     "rules": {
       "preset": "recommended",
+      "suspicious": {
+        "noExplicitAny": "error"
+      },
       "style": {
         "noRestrictedGlobals": {
           "level": "error",

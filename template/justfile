@@ -22,8 +22,8 @@ check: check-fast test
 # Contrôles rapides, sans tests
 check-fast: lint typecheck archi
 
-# Ruff (lint + format) et Biome, en vérification seule
-lint: lint-backend lint-frontend
+# Ruff (lint + format), Biome, et aucun contrôle désactivé (noqa, type: ignore…), en vérification seule
+lint: lint-backend lint-frontend lint-suppressions
 
 # Pyright strict et TypeScript strict
 typecheck: typecheck-backend typecheck-frontend
@@ -39,6 +39,10 @@ fix: fix-backend fix-frontend
 
 # Installe les dépendances (en CI : fichiers de lock respectés à la lettre s'ils existent)
 install: install-backend install-frontend
+
+# Aucun `noqa`, `type: ignore`, `pyright: ignore`, `biome-ignore`, `@ts-ignore`… dans le code
+lint-suppressions:
+    uv run scripts/check_suppressions.py
 
 # --- Backend -------------------------------------------------------------------
 
@@ -59,7 +63,7 @@ typecheck-backend: install-backend
 archi-backend: install-backend
     uv run lint-imports
 
-# Seuil de 90 % sur domain/ et application/ uniquement (voir scripts/coverage_gate.py)
+# Seuils par couche de backend/coverage-thresholds.toml (90 % sur domain/ et application/)
 [group('backend')]
 [working-directory('backend')]
 test-backend: pytest-backend

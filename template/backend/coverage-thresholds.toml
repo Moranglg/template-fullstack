@@ -1,0 +1,9 @@
+# Seuils de couverture par couche (en %), seule source de vérité :
+#   - scripts/coverage_gate.py les applique après `pytest --cov` (just test-backend, pre-push, CI) ;
+#   - scripts/check_thresholds.py fait échouer la CI d'une PR qui en baisse ou en retire un.
+# Une couche sans seuil n'est pas contrôlée (infrastructure/ et api/ : tests d'intégration).
+# Voir docs/adr/0005-seuil-de-couverture-par-couche.md.
+
+[thresholds]
+domain = 90
+application = 90

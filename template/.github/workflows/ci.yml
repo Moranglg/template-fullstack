@@ -39,10 +39,29 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Historique complet : la vérification des migrations compare la PR à sa branche cible.
+          fetch-depth: 0
 
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           enable-cache: true
+
+      # Une migration déjà présente sur la branche cible ne se modifie ni ne se supprime ;
+      # en ajouter une reste possible.
+      - name: Migrations existantes inchangées
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: uv run scripts/check_migrations.py "origin/${BASE_REF}"
+
+      # Un seuil de backend/coverage-thresholds.toml ne se baisse ni ne se retire ; le relever
+      # reste possible.
+      - name: Seuils de couverture non abaissés
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: uv run scripts/check_thresholds.py "origin/${BASE_REF}"
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:

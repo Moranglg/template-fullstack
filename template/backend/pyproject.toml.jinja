@@ -72,7 +72,7 @@ branch = true
 
 [tool.coverage.report]
 # Pas de seuil global : `just test` impose 90 % sur domain/ et application/ seulement
-# (../scripts/coverage_gate.py). infrastructure/ et api/ sont couvertes par les tests
+# (coverage-thresholds.toml, appliqué par ../scripts/coverage_gate.py). infrastructure/ et api/ sont couvertes par les tests
 # d'intégration ; leur couverture est affichée, sans seuil.
 show_missing = true
 skip_covered = true
@@ -108,6 +108,19 @@ forbidden_modules = [
     "fastapi", "starlette", "pydantic", "pydantic_settings", "sqlalchemy",
     "alembic", "asyncpg", "jwt", "httpx", "uvicorn",
 ]
+
+[[tool.importlinter.contracts]]
+# Un router traduit HTTP en commande et appelle un cas d'usage : il ne manipule ni entités, ni
+# base. Seuls les imports directs comptent (le cas d'usage, lui, importe le domaine).
+name = "routers : uniquement des cas d'usage (ni domain, ni infrastructure, ni SQLAlchemy)"
+type = "forbidden"
+source_modules = ["{{ python_module }}.api.routers"]
+forbidden_modules = [
+    "{{ python_module }}.domain",
+    "{{ python_module }}.infrastructure",
+    "sqlalchemy",
+]
+allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
 name = "application : ni infrastructure, ni api, ni web, ni persistance"

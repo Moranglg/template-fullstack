@@ -66,6 +66,7 @@ template/                         Contenu du projet généré (*.jinja rendus, l
 renovate.json                     Renovate du dépôt du template (mêmes règles que template/renovate.json)
 .github/workflows/template-ci.yml CI du dépôt du template
 .github/scripts/                  Outillage de cette CI
+AGENTS.md, CLAUDE.md              Consignes pour les agents IA qui travaillent sur le template
 ```
 
 Le `justfile`, `scripts/`, `renovate.json`, `frontend/package.json` et
