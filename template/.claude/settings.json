@@ -1,0 +1,30 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv",
+            "args": ["run", "--quiet", "${CLAUDE_PROJECT_DIR}/scripts/hooks/format_file.py"],
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv",
+            "args": ["run", "--quiet", "${CLAUDE_PROJECT_DIR}/scripts/hooks/check_on_stop.py"],
+            "timeout": 600,
+            "statusMessage": "just check-fast"
+          }
+        ]
+      }
+    ]
+  }
+}
