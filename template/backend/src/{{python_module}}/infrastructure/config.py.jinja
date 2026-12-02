@@ -1,0 +1,39 @@
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Configuration lue depuis les variables d'environnement (ou backend/.env).
+
+    Les valeurs par défaut conviennent pour lancer l'API sur la machine hôte
+    avec PostgreSQL et Keycloak démarrés par docker compose.
+    """
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    app_name: str = "{{ project_name | replace('\\', '') | replace('"', "'") }}"
+    database_url: str = "postgresql+asyncpg://app:app@localhost:{{ postgres_port }}/{{ python_module }}"
+
+    # URL utilisée par le backend pour joindre Keycloak (réseau Docker en dev).
+    keycloak_internal_url: str = "http://localhost:{{ keycloak_port }}"
+    # URL vue par le navigateur : sert à vérifier le claim `iss` des tokens.
+    keycloak_public_url: str = "http://localhost:{{ keycloak_port }}"
+    keycloak_realm: str = "{{ project_slug }}"
+    keycloak_audience: str = "{{ project_slug }}-api"
+
+    cors_origins: list[str] = ["http://localhost:{{ frontend_port }}"]
+
+    @property
+    def keycloak_issuer(self) -> str:
+        return f"{self.keycloak_public_url.rstrip('/')}/realms/{self.keycloak_realm}"
+
+    @property
+    def keycloak_jwks_url(self) -> str:
+        base = self.keycloak_internal_url.rstrip("/")
+        return f"{base}/realms/{self.keycloak_realm}/protocol/openid-connect/certs"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

@@ -1,0 +1,69 @@
+_min_copier_version: "9.0.0"
+_subdirectory: template
+_answers_file: .copier-answers.yml
+
+project_name:
+  type: str
+  help: Nom lisible du projet (ex. "Gestion des stocks")
+  validator: >-
+    {% if not project_name.strip() %}Le nom du projet ne peut pas être vide.{% endif %}
+
+project_slug:
+  type: str
+  help: Identifiant kebab-case (realm Keycloak, noms de paquets, conteneurs)
+  default: >-
+    {{ project_name | lower
+       | regex_replace('[àáâãäå]', 'a') | regex_replace('[èéêë]', 'e')
+       | regex_replace('[ìíîï]', 'i') | regex_replace('[òóôõö]', 'o')
+       | regex_replace('[ùúûü]', 'u') | regex_replace('ç', 'c')
+       | regex_replace('œ', 'oe') | regex_replace('æ', 'ae')
+       | regex_replace('[^a-z0-9]+', '-') | trim('-') }}
+  validator: >-
+    {% if not (project_slug | regex_search('^[a-z][a-z0-9]*(-[a-z0-9]+)*$')) %}Le slug doit être en kebab-case et commencer par une lettre (ex. gestion-stocks).{% endif %}
+
+python_module:
+  type: str
+  help: Nom du module Python du backend
+  default: "{{ project_slug | replace('-', '_') }}"
+  validator: >-
+    {% if not (python_module | regex_search('^[a-z][a-z0-9_]*$')) %}Le module doit être un identifiant Python en minuscules (ex. gestion_stocks).{% endif %}
+
+backend_port:
+  type: int
+  help: Port de l'API sur la machine hôte
+  default: 8000
+  validator: >-
+    {% if backend_port < 1024 or backend_port > 65535 %}Port entre 1024 et 65535.{% endif %}
+
+frontend_port:
+  type: int
+  help: Port du frontend sur la machine hôte
+  default: 5173
+  validator: >-
+    {% if frontend_port < 1024 or frontend_port > 65535 %}Port entre 1024 et 65535.{% elif frontend_port == backend_port %}Doit être différent du port backend.{% endif %}
+
+keycloak_port:
+  type: int
+  help: Port de Keycloak sur la machine hôte
+  default: 8080
+  validator: >-
+    {% if keycloak_port < 1024 or keycloak_port > 65535 %}Port entre 1024 et 65535.{% elif keycloak_port in [backend_port, frontend_port] %}Doit être différent des ports backend et frontend.{% endif %}
+
+postgres_port:
+  type: int
+  help: Port de PostgreSQL sur la machine hôte
+  default: 5432
+  validator: >-
+    {% if postgres_port < 1024 or postgres_port > 65535 %}Port entre 1024 et 65535.{% elif postgres_port in [backend_port, frontend_port, keycloak_port] %}Doit être différent des autres ports.{% endif %}
+
+_message_after_copy: |
+  Projet « {{ project_name }} » généré.
+
+    cd {{ _copier_conf.dst_path }}
+    docker compose up --build
+
+  Frontend : http://localhost:{{ frontend_port }}   (utilisateur demo / demo)
+  API      : http://localhost:{{ backend_port }}/api/docs
+  Keycloak : http://localhost:{{ keycloak_port }}   (admin / admin)
+
+  Contrôles qualité : just check   (hooks git : git init && uvx pre-commit install)

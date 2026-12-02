@@ -1,0 +1,199 @@
+# {{ project_name }}
+
+Application fullstack : API FastAPI (architecture hexagonale) + frontend React/Vite,
+authentification Keycloak, base PostgreSQL.
+
+## Démarrer
+
+```bash
+docker compose up --build
+```
+
+| Service    | URL                                             | Identifiants      |
+|------------|-------------------------------------------------|-------------------|
+| Frontend   | http://localhost:{{ frontend_port }}            | `demo` / `demo`   |
+| API (docs) | http://localhost:{{ backend_port }}/api/docs    | token Keycloak    |
+| Keycloak   | http://localhost:{{ keycloak_port }}            | `admin` / `admin` |
+| PostgreSQL | `localhost:{{ postgres_port }}`, base `{{ python_module }}` | `app` / `app` |
+
+Au premier lancement, Keycloak met environ une minute à importer le realm
+`{{ project_slug }}`. Si le frontend affiche « Impossible de joindre Keycloak »,
+rechargez la page un peu plus tard.
+
+Le hot reload est actif des deux côtés : modifiez `backend/src` ou `frontend/src`, c'est pris en compte
+immédiatement. Les migrations Alembic sont appliquées à chaque démarrage du backend.
+
+### Appeler l'API en ligne de commande
+
+Le client `{{ project_slug }}-cli` (dev uniquement) accepte le login/mot de passe :
+
+```bash
+TOKEN=$(curl -s -d grant_type=password -d client_id={{ project_slug }}-cli \
+  -d username=demo -d password=demo \
+  http://localhost:{{ keycloak_port }}/realms/{{ project_slug }}/protocol/openid-connect/token \
+  | python -c "import sys, json; print(json.load(sys.stdin)['access_token'])")
+
+curl -H "Authorization: Bearer $TOKEN" http://localhost:{{ backend_port }}/api/items
+```
+
+Dans Swagger (`/api/docs`), le bouton **Authorize** accepte ce même token.
+
+## Architecture du backend
+
+```
+backend/src/{{ python_module }}/
+├── domain/           Entités et règles métier. Python pur : aucune dépendance externe.
+├── application/
+│   ├── ports/        Interfaces (Protocol) : ItemRepository, UnitOfWork, TokenVerifier
+│   └── items/        Cas d'usage : CreateItem, GetItem, ListItems, UpdateItem, DeleteItem
+├── infrastructure/   Adapters : SQLAlchemy (db/), Keycloak (auth/), configuration
+├── api/              FastAPI : routers, schémas Pydantic, traduction des erreurs,
+│                     dependencies.py = composition root (ports → adapters)
+└── main.py           Création de l'application et cycle de vie des adapters
+```
+
+Le chemin d'une requête `PUT /api/items/{id}` :
+
+1. `api/routers/items.py` valide le corps (`ItemWrite`, Pydantic) et construit un `UpdateItemCommand`.
+2. `application/items/use_cases.py` (`UpdateItem`) ouvre une `UnitOfWork`, charge l'item via le port
+   `ItemRepository`, appelle `item.update(...)` puis commit.
+3. `domain/items/entities.py` applique les règles métier (nom non vide, longueurs max) ;
+   une violation lève `InvalidItemError`.
+4. `infrastructure/db/` traduit l'entité en ligne SQL (`mappers.py`, `item_repository.py`).
+5. `api/errors.py` transforme les erreurs du domaine en 404 / 422.
+
+Les dépendances ne vont que vers l'intérieur. C'est vérifié automatiquement par
+[import-linter](https://import-linter.readthedocs.io) (`just archi`, contrats dans
+`backend/pyproject.toml`) :
+
+- `domain` n'importe ni `application`, ni `infrastructure`, ni `api`, ni aucune bibliothèque
+  (FastAPI, SQLAlchemy, Pydantic…) ;
+- `application` n'importe ni `infrastructure`, ni `api`, ni bibliothèque web ou de persistance ;
+- plus globalement : `api` → `infrastructure` → `application` → `domain`.
+
+Côté frontend, [dependency-cruiser](https://github.com/sverweij/dependency-cruiser)
+(`frontend/.dependency-cruiser.cjs`) impose que les composants passent par les modules de
+`src/api` (jamais par `src/api/client.ts` ni par une bibliothèque HTTP), que `src/api` ignore
+l'interface et que `keycloak-js` reste confiné à `src/auth`. Biome complète en interdisant
+`fetch` et `XMLHttpRequest` hors de `src/api`.
+
+### Ajouter un module
+
+1. `domain/<module>/` : entité + erreurs.
+2. `application/ports/<module>.py` : le repository (Protocol), puis l'exposer dans `UnitOfWork`.
+3. `application/<module>/use_cases.py`.
+4. `infrastructure/db/` : modèle (dans `models.py`), mappers, repository, et l'ajouter à
+   `SqlAlchemyUnitOfWork`.
+5. `api/` : schémas, router, dépendances ; inclure le router dans `main.py`.
+6. Migration : `docker compose exec backend alembic revision --autogenerate -m "<module>"`.
+   Le test `tests/integration/test_migrations.py` échoue tant que modèles et migrations divergent.
+7. Tests : unitaires avec les fakes de `tests/fakes.py`, intégration dans `tests/integration/`.
+
+## Qualité
+
+Pré-requis sur la machine : [just](https://just.systems), [uv](https://docs.astral.sh/uv/),
+Node.js et Docker (pour les tests d'intégration).
+
+```bash
+just check-fast   # lint + typage + architecture : quelques secondes
+just check        # tout, tests compris : c'est ce que lance la CI
+just fix          # corrige le formatage, l'ordre des imports et le lint auto-corrigeable
+just              # liste toutes les recettes (lint, typecheck, archi, test, *-backend, *-frontend)
+```
+
+| Recette     | Backend                                   | Frontend                          |
+|-------------|-------------------------------------------|-----------------------------------|
+| `lint`      | Ruff (lint + format)                      | Biome (lint + format)             |
+| `typecheck` | Pyright strict                            | TypeScript strict (`tsc -b`)      |
+| `archi`     | import-linter                             | dependency-cruiser                |
+| `test`      | pytest + couverture (pytest-cov)          | Vitest + Testing Library          |
+
+Les tests d'intégration (`backend/tests/integration/`) démarrent un vrai PostgreSQL avec
+[testcontainers](https://testcontainers-python.readthedocs.io). Sans Docker, ils sont ignorés
+en local ; en CI (variable `CI` définie), ils échouent.
+
+Couverture : `just test-backend` exige 90 % sur `domain/` et sur `application/`, où vit la
+logique métier testée unitairement (`scripts/coverage_gate.py`). `infrastructure/` et `api/`
+sont couvertes par les tests d'intégration : leur couverture est affichée, sans seuil.
+
+Chaque recette du `justfile` est une seule commande (`uv run …`, `npm run …`) qui s'exécute à
+l'identique sous sh et sous PowerShell. Toute logique conditionnelle (par exemple `npm ci` en CI
+quand le lock existe, `npm install` sinon) va dans un script Python de `scripts/`, lancé avec
+`uv run`.
+
+### Hooks git
+
+```bash
+git init                 # si ce n'est pas déjà fait
+uvx pre-commit install   # installe les hooks pre-commit et pre-push
+```
+
+À chaque commit : [gitleaks](https://github.com/gitleaks/gitleaks) (secrets), contrôles de base
+des fichiers, Ruff, Pyright, import-linter, Biome, tsc, dependency-cruiser. À chaque push :
+pytest avec le seuil de couverture, et Vitest. Tout lancer : `uvx pre-commit run --all-files --hook-stage pre-push`.
+
+### Intégration continue
+
+`.github/workflows/ci.yml` lance `just check` et scanne les images de production avec
+[Trivy](https://trivy.dev) (échec sur toute vulnérabilité CRITICAL/HIGH corrigeable). Pour
+empêcher un merge en cas d'échec, rendez les checks obligatoires dans la règle de protection
+de la branche `main` (Settings > Branches).
+
+Le scan Trivy est aussi relancé chaque lundi sur `main`, avec des images reconstruites sans
+cache : une faille publiée depuis le dernier push fait passer le workflow au rouge sans attendre
+de commit. GitHub suspend les workflows planifiés d'un dépôt sans activité depuis 60 jours.
+
+### Mises à jour des dépendances
+
+[Renovate](https://docs.renovatebot.com) (`renovate.json`, à activer en installant
+l'application GitHub Renovate sur le dépôt) ouvre chaque lundi matin une PR par écosystème :
+dépendances Python (uv), npm, actions GitHub, images Docker, hooks pre-commit, plus un
+rafraîchissement des fichiers de lock. Les mises à jour majeures arrivent dans une PR séparée.
+
+- Les actions GitHub sont épinglées par SHA et les images Docker par digest
+  (`image:tag@sha256:…`, Dockerfiles, `docker-compose.yml` et image de testcontainers) :
+  Renovate met à jour le tag et le digest ensemble.
+- Une nouvelle version majeure d'image (PostgreSQL : il faut migrer les données ; Keycloak…),
+  de Node.js ou de Python attend votre accord dans le tableau de bord Renovate (une issue du
+  dépôt). Node.js change d'un bloc : image, version de la CI et `@types/node`.
+- Les paquets npm et PyPI publiés depuis moins de 3 jours sont ignorés.
+- Les alertes de vulnérabilité (si les alertes Dependabot du dépôt sont activées) ne suivent
+  pas le calendrier : leur PR est ouverte tout de suite.
+
+## Commandes utiles
+
+```bash
+# Backend (dans le conteneur : pas de Docker, donc pas de tests d'intégration)
+docker compose exec backend pytest
+docker compose exec backend alembic revision --autogenerate -m "description"
+
+# Frontend
+docker compose exec frontend npm test
+docker compose exec frontend npm run build
+
+# Repartir d'une base vide (supprime aussi les données Keycloak)
+docker compose down -v
+```
+
+### Figer les versions des dépendances
+
+Le projet est généré sans fichier de lock. Le premier `just check` les crée
+(`backend/uv.lock`, `frontend/package-lock.json`) : commitez-les. La CI les respecte alors
+strictement (`uv sync --locked`, `npm ci`) et les images de production sont reproductibles.
+
+Après un changement de `package.json`, relancez avec `docker compose up --build -V` :
+`-V` recrée le volume `node_modules` du conteneur.
+
+### Sans Docker (backend ou frontend sur la machine hôte)
+
+```bash
+docker compose up -d db keycloak
+cd backend && uv sync && uv run alembic upgrade head && uv run uvicorn {{ python_module }}.main:app --reload --port {{ backend_port }}
+cd frontend && npm install && npm run dev
+```
+
+## Production
+
+Les Dockerfiles ont une cible `prod` (uvicorn sans reload, utilisateur non-root et sans pip pour
+le backend, nginx pour le frontend ; correctifs de sécurité de la distribution appliqués au build). Le `docker-compose.yml` fourni ne sert qu'au développement :
+mots de passe en clair, `start-dev` pour Keycloak, HTTP.

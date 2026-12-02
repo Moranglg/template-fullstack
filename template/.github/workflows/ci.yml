@@ -1,0 +1,92 @@
+# Intégration continue.
+#   - check : `just check` (lint, typage, architecture, tests). Bloquant : un échec rend le
+#             workflow rouge. Pour empêcher le merge, rendez les checks « just check » et
+#             « Trivy » obligatoires (Settings > Branches > règle de protection de main).
+#   - trivy : construit les images de production et échoue sur toute vulnérabilité
+#             CRITICAL/HIGH pour laquelle un correctif existe. Relancé aussi chaque lundi
+#             sur main (schedule) : une faille publiée depuis le dernier push est détectée
+#             sans attendre un nouveau commit.
+#
+# Les actions sont épinglées par SHA (sécurité de la chaîne d'approvisionnement) ;
+# le commentaire donne la version. Renovate (renovate.json) les tient à jour.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Lundi 05:17 UTC (minute décalée : le début d'heure est saturé chez GitHub). Un workflow
+    # planifié tourne toujours sur la branche par défaut, ici main.
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  # Le scan planifié ne doit ni annuler un push sur main, ni être annulé par lui.
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: just check
+    # Le lancement hebdomadaire ne concerne que Trivy : le code n'a pas changé.
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          enable-cache: true
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+
+      # Les tests d'intégration démarrent PostgreSQL via testcontainers : Docker est
+      # disponible sur les runners ubuntu, et la variable CI les rend obligatoires.
+      - name: just check
+        run: just check
+
+  trivy:
+    name: Trivy (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [backend, frontend]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Construire l'image de production
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.service }}
+          target: prod
+          load: true
+          push: false
+          tags: ${{ matrix.service }}:ci
+          # Le scan hebdomadaire reconstruit sans cache : il récupère les correctifs de la
+          # distribution (apt/apk upgrade) et rafraîchit le cache des builds suivants.
+          no-cache: ${{ github.event_name == 'schedule' }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+      - name: Scanner l'image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ matrix.service }}:ci
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table

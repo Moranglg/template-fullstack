@@ -1,0 +1,125 @@
+# Contrôles qualité du projet : `just` liste les recettes.
+#
+#   just check-fast   lint + typage + architecture (quelques secondes)
+#   just check        tout, tests compris (Docker requis pour les tests d'intégration)
+#
+# Pré-requis sur la machine : just >= 1.38, uv, Node.js (npm) et Docker.
+#
+# Règle : chaque recette exécute au plus UNE commande simple (`uv run …`, `npm run …`), identique
+# sous sh (Linux, macOS, CI) et sous PowerShell (Windows). Pas de `&&`, de `if` ni de variable
+# d'environnement : toute logique conditionnelle va dans un script Python de scripts/.
+# Un enchaînement s'écrit avec des dépendances entre recettes.
+
+set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"]
+
+# Liste les recettes
+default:
+    @just --list --unsorted
+
+# Tout : lint, typage, architecture, tests
+check: check-fast test
+
+# Contrôles rapides, sans tests
+check-fast: lint typecheck archi
+
+# Ruff (lint + format) et Biome, en vérification seule
+lint: lint-backend lint-frontend
+
+# Pyright strict et TypeScript strict
+typecheck: typecheck-backend typecheck-frontend
+
+# Règles d'architecture : import-linter et dependency-cruiser
+archi: archi-backend archi-frontend
+
+# pytest (unitaires + intégration Postgres) avec seuil de couverture, et Vitest
+test: test-backend test-frontend
+
+# Corrige automatiquement ce qui peut l'être (format, imports, lint)
+fix: fix-backend fix-frontend
+
+# Installe les dépendances (en CI : fichiers de lock respectés à la lettre s'ils existent)
+install: install-backend install-frontend
+
+# --- Backend -------------------------------------------------------------------
+
+[group('backend')]
+install-backend:
+    uv run scripts/install.py backend
+
+[group('backend')]
+lint-backend: ruff-check-backend ruff-format-check-backend
+
+[group('backend')]
+[working-directory('backend')]
+typecheck-backend: install-backend
+    uv run pyright
+
+[group('backend')]
+[working-directory('backend')]
+archi-backend: install-backend
+    uv run lint-imports
+
+# Seuil de 90 % sur domain/ et application/ uniquement (voir scripts/coverage_gate.py)
+[group('backend')]
+[working-directory('backend')]
+test-backend: pytest-backend
+    uv run python ../scripts/coverage_gate.py
+
+[group('backend')]
+fix-backend: ruff-fix-backend ruff-format-backend
+
+[private]
+[working-directory('backend')]
+ruff-check-backend: install-backend
+    uv run ruff check . ../scripts
+
+[private]
+[working-directory('backend')]
+ruff-format-check-backend: install-backend
+    uv run ruff format --check . ../scripts
+
+[private]
+[working-directory('backend')]
+pytest-backend: install-backend
+    uv run pytest --cov
+
+[private]
+[working-directory('backend')]
+ruff-fix-backend: install-backend
+    uv run ruff check --fix . ../scripts
+
+[private]
+[working-directory('backend')]
+ruff-format-backend: install-backend
+    uv run ruff format . ../scripts
+
+# --- Frontend ------------------------------------------------------------------
+
+[group('frontend')]
+install-frontend:
+    uv run scripts/install.py frontend
+
+[group('frontend')]
+[working-directory('frontend')]
+lint-frontend: install-frontend
+    npm run lint
+
+[group('frontend')]
+[working-directory('frontend')]
+typecheck-frontend: install-frontend
+    npm run typecheck
+
+[group('frontend')]
+[working-directory('frontend')]
+archi-frontend: install-frontend
+    npm run archi
+
+[group('frontend')]
+[working-directory('frontend')]
+test-frontend: install-frontend
+    npm run test
+
+[group('frontend')]
+[working-directory('frontend')]
+fix-frontend: install-frontend
+    npm run lint:fix

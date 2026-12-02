@@ -1,0 +1,81 @@
+"""Adapters en mémoire : testent application et API sans base ni Keycloak."""
+
+from collections.abc import Sequence
+from dataclasses import replace
+from types import TracebackType
+from typing import Self
+from uuid import UUID
+
+from {{ python_module }}.application.ports import (
+    AuthenticatedUser,
+    InvalidTokenError,
+    ItemRepository,
+)
+from {{ python_module }}.domain.items import Item, ItemNotFoundError
+
+VALID_TOKEN = "valid-token"
+
+
+class InMemoryItemRepository:
+    def __init__(self, store: dict[UUID, Item]) -> None:
+        self._store = store
+
+    async def add(self, item: Item) -> None:
+        self._store[item.id] = replace(item)
+
+    async def get(self, item_id: UUID) -> Item | None:
+        item = self._store.get(item_id)
+        return replace(item) if item is not None else None
+
+    async def list_page(self, *, limit: int, offset: int) -> Sequence[Item]:
+        ordered = sorted(self._store.values(), key=lambda i: i.created_at, reverse=True)
+        return [replace(item) for item in ordered[offset : offset + limit]]
+
+    async def count(self) -> int:
+        return len(self._store)
+
+    async def update(self, item: Item) -> None:
+        if item.id not in self._store:
+            raise ItemNotFoundError(item.id)
+        self._store[item.id] = replace(item)
+
+    async def delete(self, item_id: UUID) -> bool:
+        return self._store.pop(item_id, None) is not None
+
+
+class InMemoryUnitOfWork:
+    """Transaction simulée : les écritures ne sont visibles qu'après commit()."""
+
+    def __init__(self) -> None:
+        self.committed: dict[UUID, Item] = {}
+        self._pending: dict[UUID, Item] | None = None
+
+    @property
+    def items(self) -> ItemRepository:
+        if self._pending is None:
+            raise RuntimeError("UnitOfWork utilisée hors d'un bloc `async with`")
+        return InMemoryItemRepository(self._pending)
+
+    async def __aenter__(self) -> Self:
+        self._pending = dict(self.committed)
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self._pending = None
+
+    async def commit(self) -> None:
+        if self._pending is None:
+            raise RuntimeError("UnitOfWork utilisée hors d'un bloc `async with`")
+        self.committed = dict(self._pending)
+
+
+class FakeTokenVerifier:
+    async def verify(self, token: str) -> AuthenticatedUser:
+        if token != VALID_TOKEN:
+            raise InvalidTokenError("token inconnu")
+        return AuthenticatedUser(subject="user-1", username="demo", roles=frozenset())

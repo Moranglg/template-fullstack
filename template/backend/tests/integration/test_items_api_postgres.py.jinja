@@ -1,0 +1,45 @@
+"""Chemin complet api -> application -> domain -> infrastructure, sur une vraie base."""
+
+from collections.abc import AsyncIterator
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from {{ python_module }}.api.dependencies import get_token_verifier
+from {{ python_module }}.infrastructure.config import Settings
+from {{ python_module }}.main import create_app
+
+from ..fakes import FakeTokenVerifier
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.fixture
+async def client(database_url: str) -> AsyncIterator[AsyncClient]:
+    app = create_app(Settings(database_url=database_url))
+    # Seul Keycloak est simulé ; base, repository et UnitOfWork sont les vrais adapters.
+    app.dependency_overrides[get_token_verifier] = FakeTokenVerifier
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http,
+    ):
+        yield http
+
+
+async def test_crud_through_http(client: AsyncClient, auth_headers: dict[str, str]) -> None:
+    created = await client.post(
+        "/api/items", json={"name": "Écran", "description": "27 pouces"}, headers=auth_headers
+    )
+    assert created.status_code == 201
+    item_id = created.json()["id"]
+
+    updated = await client.put(
+        f"/api/items/{item_id}", json={"name": "Écran 4K"}, headers=auth_headers
+    )
+    assert updated.json()["name"] == "Écran 4K"
+
+    listed = await client.get("/api/items", headers=auth_headers)
+    assert [item["id"] for item in listed.json()["items"]] == [item_id]
+
+    assert (await client.delete(f"/api/items/{item_id}", headers=auth_headers)).status_code == 204
+    assert (await client.get(f"/api/items/{item_id}", headers=auth_headers)).status_code == 404

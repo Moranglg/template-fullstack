@@ -1,0 +1,102 @@
+name: "{{ project_slug }}"
+
+# Environnement de développement : hot reload backend et frontend.
+# Les valeurs ci-dessous sont des secrets de DEV uniquement.
+
+services:
+  db:
+    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: "{{ python_module }}"
+    ports:
+      - "{{ postgres_port }}:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d {{ python_module }}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://db:5432/keycloak
+      KC_DB_USERNAME: app
+      KC_DB_PASSWORD: app
+      # URL vue par le navigateur : c'est elle qui figure dans le claim `iss` des tokens.
+      KC_HOSTNAME: "http://localhost:{{ keycloak_port }}"
+      # Permet au backend de joindre Keycloak via http://keycloak:8080 sur le réseau Docker.
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HEALTH_ENABLED: "true"
+    ports:
+      - "{{ keycloak_port }}:8080"
+    volumes:
+      - ./keycloak:/opt/keycloak/data/import:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      # L'image ne contient pas curl : requête HTTP brute sur le port de management.
+      test:
+        - CMD-SHELL
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf 'GET /health/ready HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 &&
+          grep -q '"UP"' <&3
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  backend:
+    build:
+      context: ./backend
+      target: dev
+    environment:
+      DATABASE_URL: "postgresql+asyncpg://app:app@db:5432/{{ python_module }}"
+      KEYCLOAK_INTERNAL_URL: http://keycloak:8080
+      KEYCLOAK_PUBLIC_URL: "http://localhost:{{ keycloak_port }}"
+      KEYCLOAK_REALM: "{{ project_slug }}"
+      KEYCLOAK_AUDIENCE: "{{ project_slug }}-api"
+      # Les bind mounts Windows/macOS ne propagent pas toujours les événements fichiers.
+      WATCHFILES_FORCE_POLLING: "true"
+    ports:
+      - "{{ backend_port }}:8000"
+    volumes:
+      - ./backend:/app
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  frontend:
+    build:
+      context: ./frontend
+      target: dev
+    environment:
+      API_PROXY_TARGET: http://backend:8000
+      VITE_USE_POLLING: "true"
+    ports:
+      - "{{ frontend_port }}:{{ frontend_port }}"
+    volumes:
+      - ./frontend:/app
+      # Volume anonyme : garde les node_modules de l'image (Linux) au lieu de ceux de l'hôte.
+      - /app/node_modules
+    depends_on:
+      - backend
+
+volumes:
+  db-data:

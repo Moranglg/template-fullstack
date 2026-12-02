@@ -1,0 +1,83 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Mises à jour des dépendances : une fois par semaine, une PR par écosystème.",
+  "extends": ["config:recommended", "docker:pinDigests", "helpers:pinGitHubActionDigests"],
+  "timezone": "Europe/Paris",
+  "schedule": ["* 0-5 * * 1"],
+  "labels": ["dépendances"],
+  "ignorePaths": ["**/node_modules/**", "**/.venv/**"],
+  "pre-commit": {
+    "enabled": true
+  },
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["* 0-5 * * 1"]
+  },
+  "customManagers": [
+    {
+      "description": "Image PostgreSQL des tests d'intégration (testcontainers), alignée sur docker-compose.yml. ignorePaths est redéfini plus haut : par défaut, Renovate ignore les dossiers tests/.",
+      "customType": "regex",
+      "managerFilePatterns": ["/^backend/tests/integration/conftest\\.py$/"],
+      "matchStrings": [
+        "POSTGRES_IMAGE = \\(\\s*\"(?<depName>[^:\"]+):(?<currentValue>[^@\"]+)@(?<currentDigest>sha256:[a-f0-9]+)\""
+      ],
+      "datasourceTemplate": "docker"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Python (uv) : pyproject.toml et uv.lock.",
+      "matchManagers": ["pep621"],
+      "groupName": "dépendances Python (uv)",
+      "groupSlug": "python-uv"
+    },
+    {
+      "description": "JavaScript (npm) : package.json et package-lock.json.",
+      "matchManagers": ["npm"],
+      "groupName": "dépendances npm"
+    },
+    {
+      "description": "Actions GitHub, épinglées par SHA.",
+      "matchManagers": ["github-actions"],
+      "groupName": "actions GitHub"
+    },
+    {
+      "description": "Images Docker (Dockerfiles, docker-compose.yml, tests), épinglées par digest.",
+      "matchDatasources": ["docker"],
+      "groupName": "images Docker"
+    },
+    {
+      "description": "Hooks pre-commit (gitleaks, pre-commit-hooks).",
+      "matchManagers": ["pre-commit"],
+      "groupName": "hooks pre-commit"
+    },
+    {
+      "description": "Paquets publiés depuis moins de 3 jours ignorés : limite l'exposition aux versions compromises, souvent retirées vite.",
+      "matchDatasources": ["npm", "pypi"],
+      "minimumReleaseAge": "3 days"
+    },
+    {
+      "description": "Changer de version majeure d'image (PostgreSQL : migration des données, Node, Keycloak) se décide à la main : PR créée sur demande depuis le tableau de bord Renovate.",
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Version majeure de Node.js : image node, node-version de la CI et @types/node changent ensemble, dans une PR à part, sur accord.",
+      "matchDepNames": ["node", "@types/node"],
+      "matchUpdateTypes": ["major"],
+      "groupName": "Node.js (version majeure)",
+      "groupSlug": "node-majeur",
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Version de Python (3.x -> 3.y) : dans une PR à part, sur accord ; à accompagner de requires-python et de la config Ruff/Pyright.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["python"],
+      "matchUpdateTypes": ["minor", "major"],
+      "groupName": "Python (version du langage)",
+      "groupSlug": "python-langage",
+      "dependencyDashboardApproval": true
+    }
+  ]
+}

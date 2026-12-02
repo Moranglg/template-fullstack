@@ -1,0 +1,105 @@
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from {{ python_module }}.domain.items import Item, ItemNotFoundError
+from {{ python_module }}.infrastructure.db.unit_of_work import SqlAlchemyUnitOfWork
+
+pytestmark = pytest.mark.integration
+
+SessionFactory = async_sessionmaker[AsyncSession]
+
+
+async def save(session_factory: SessionFactory, *items: Item) -> None:
+    async with SqlAlchemyUnitOfWork(session_factory) as uow:
+        for item in items:
+            await uow.items.add(item)
+        await uow.commit()
+
+
+async def test_add_then_get_round_trips_every_field(session_factory: SessionFactory) -> None:
+    item = Item.create("Clavier", "mécanique")
+    await save(session_factory, item)
+
+    async with SqlAlchemyUnitOfWork(session_factory) as uow:
+        stored = await uow.items.get(item.id)
+
+    assert stored is not None
+    assert (stored.id, stored.name, stored.description) == (item.id, "Clavier", "mécanique")
+    assert (stored.created_at, stored.updated_at) == (item.created_at, item.updated_at)
+
+
+async def test_get_unknown_returns_none(session_factory: SessionFactory) -> None:
+    async with SqlAlchemyUnitOfWork(session_factory) as uow:
+        assert await uow.items.get(uuid4()) is None
+
+
+async def test_without_commit_nothing_is_written(session_factory: SessionFactory) -> None:
+    item = Item.create("Clavier")
+    async with SqlAlchemyUnitOfWork(session_factory) as uow:
+        await uow.items.add(item)
+
+    async with SqlAlchemyUnitOfWork(session_factory) as uow:
+        assert await uow.items.get(item.id) is None
+
+
+async def test_list_page_is_newest_first_and_count_is_global(
+    session_factory: SessionFactory,
+) -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    items = [Item.create(f"Item {i}", now=start + timedelta(minutes=i)) for i in range(5)]
+    await save(session_factory, *items)
+
+    async with SqlAlchemyUnitOfWork(session_factory) as uow:
+        page = await uow.items.list_page(limit=2, offset=1)
+        total = await uow.items.count()
+
+    assert [item.name for item in page] == ["Item 3", "Item 2"]
+    assert total == 5
+
+
+async def test_update_persists_changes(session_factory: SessionFactory) -> None:
+    item = Item.create("Clavier")
+    await save(session_factory, item)
+
+    async with SqlAlchemyUnitOfWork(session_factory) as uow:
+        loaded = await uow.items.get(item.id)
+        assert loaded is not None
+        loaded.update("Souris", "sans fil")
+        await uow.items.update(loaded)
+        await uow.commit()
+
+    async with SqlAlchemyUnitOfWork(session_factory) as uow:
+        stored = await uow.items.get(item.id)
+    assert stored is not None
+    assert (stored.name, stored.description) == ("Souris", "sans fil")
+
+
+async def test_update_unknown_raises(session_factory: SessionFactory) -> None:
+    async with SqlAlchemyUnitOfWork(session_factory) as uow:
+        with pytest.raises(ItemNotFoundError):
+            await uow.items.update(Item.create("Fantôme"))
+
+
+async def test_delete_reports_whether_the_item_existed(session_factory: SessionFactory) -> None:
+    item = Item.create("Clavier")
+    await save(session_factory, item)
+
+    async with SqlAlchemyUnitOfWork(session_factory) as uow:
+        assert await uow.items.delete(item.id) is True
+        assert await uow.items.delete(item.id) is False
+        await uow.commit()
+
+    async with SqlAlchemyUnitOfWork(session_factory) as uow:
+        assert await uow.items.count() == 0
+
+
+async def test_unit_of_work_outside_its_block_raises(session_factory: SessionFactory) -> None:
+    uow = SqlAlchemyUnitOfWork(session_factory)
+
+    with pytest.raises(RuntimeError):
+        _ = uow.items
+    with pytest.raises(RuntimeError):
+        await uow.commit()

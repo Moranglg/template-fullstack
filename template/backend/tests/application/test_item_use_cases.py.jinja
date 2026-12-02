@@ -1,0 +1,71 @@
+from uuid import uuid4
+
+import pytest
+
+from {{ python_module }}.application.items import (
+    CreateItem,
+    CreateItemCommand,
+    DeleteItem,
+    GetItem,
+    ListItems,
+    UpdateItem,
+    UpdateItemCommand,
+)
+from {{ python_module }}.domain.items import InvalidItemError, ItemNotFoundError
+
+from ..fakes import InMemoryUnitOfWork
+
+
+async def test_create_then_get(uow: InMemoryUnitOfWork) -> None:
+    created = await CreateItem(uow).execute(CreateItemCommand(name="Clavier"))
+
+    fetched = await GetItem(uow).execute(created.id)
+
+    assert fetched == created
+    assert fetched.name == "Clavier"
+
+
+async def test_get_unknown_item_raises(uow: InMemoryUnitOfWork) -> None:
+    with pytest.raises(ItemNotFoundError):
+        await GetItem(uow).execute(uuid4())
+
+
+async def test_update(uow: InMemoryUnitOfWork) -> None:
+    created = await CreateItem(uow).execute(CreateItemCommand(name="Clavier"))
+
+    await UpdateItem(uow).execute(
+        UpdateItemCommand(item_id=created.id, name="Souris", description="sans fil")
+    )
+
+    stored = uow.committed[created.id]
+    assert (stored.name, stored.description) == ("Souris", "sans fil")
+
+
+async def test_invalid_update_is_not_persisted(uow: InMemoryUnitOfWork) -> None:
+    created = await CreateItem(uow).execute(CreateItemCommand(name="Clavier"))
+
+    with pytest.raises(InvalidItemError):
+        await UpdateItem(uow).execute(UpdateItemCommand(item_id=created.id, name="  "))
+
+    assert uow.committed[created.id].name == "Clavier"
+
+
+async def test_delete(uow: InMemoryUnitOfWork) -> None:
+    created = await CreateItem(uow).execute(CreateItemCommand(name="Clavier"))
+
+    await DeleteItem(uow).execute(created.id)
+
+    assert uow.committed == {}
+    with pytest.raises(ItemNotFoundError):
+        await DeleteItem(uow).execute(created.id)
+
+
+async def test_list_is_paginated(uow: InMemoryUnitOfWork) -> None:
+    for i in range(5):
+        await CreateItem(uow).execute(CreateItemCommand(name=f"Item {i}"))
+
+    page = await ListItems(uow).execute(limit=2, offset=1)
+
+    assert page.total == 5
+    assert len(page.items) == 2
+    assert (page.limit, page.offset) == (2, 1)

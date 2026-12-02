@@ -1,0 +1,121 @@
+[project]
+name = "{{ project_slug }}-backend"
+version = "0.1.0"
+description = "Backend de {{ project_name | replace('"', '\\"') }}"
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "sqlalchemy[asyncio]>=2.0.36",
+    "asyncpg>=0.30",
+    "alembic>=1.14",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "pyjwt[crypto]>=2.10",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2",
+    "pytest-asyncio>=1.3",
+    "pytest-cov>=7.1",
+    "httpx>=0.28",
+    "testcontainers[postgres]>=4.15",
+    "ruff>=0.17",
+    # L'extra `nodejs` embarque Node.js : pyright fonctionne sans Node installé.
+    "pyright[nodejs]>=1.1.414",
+    "import-linter>=2.17",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/{{ python_module }}"]
+
+# --- Lint et formatage : `just lint` -----------------------------------------
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "N", "SIM", "ASYNC", "RUF"]
+
+[tool.ruff.lint.isort]
+# Le dossier ./alembic (migrations) ne doit pas faire passer le paquet alembic pour du code local.
+known-third-party = ["alembic"]
+
+# --- Typage : `just typecheck` -----------------------------------------------
+
+[tool.pyright]
+# ../scripts : les scripts d'outillage du projet (just), vérifiés avec le même environnement.
+include = ["src", "tests", "alembic", "../scripts"]
+pythonVersion = "3.13"
+typeCheckingMode = "strict"
+
+# --- Tests : `just test` -----------------------------------------------------
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = ["--strict-markers", "-ra"]
+markers = [
+    "integration: base PostgreSQL réelle via testcontainers (Docker requis)",
+]
+
+[tool.coverage.run]
+source_pkgs = ["{{ python_module }}"]
+branch = true
+
+[tool.coverage.report]
+# Pas de seuil global : `just test` impose 90 % sur domain/ et application/ seulement
+# (../scripts/coverage_gate.py). infrastructure/ et api/ sont couvertes par les tests
+# d'intégration ; leur couverture est affichée, sans seuil.
+show_missing = true
+skip_covered = true
+exclude_also = [
+    "if TYPE_CHECKING:",
+    '^\s*\.\.\.$',  # corps des méthodes de Protocol
+]
+
+# --- Architecture hexagonale : `just archi` (lint-imports) -------------------
+
+[tool.importlinter]
+root_package = "{{ python_module }}"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Couches : api -> infrastructure -> application -> domain"
+type = "layers"
+layers = [
+    "{{ python_module }}.api",
+    "{{ python_module }}.infrastructure",
+    "{{ python_module }}.application",
+    "{{ python_module }}.domain",
+]
+
+[[tool.importlinter.contracts]]
+name = "domain : ni application, ni infrastructure, ni api, ni bibliothèque externe"
+type = "forbidden"
+source_modules = ["{{ python_module }}.domain"]
+forbidden_modules = [
+    "{{ python_module }}.application",
+    "{{ python_module }}.infrastructure",
+    "{{ python_module }}.api",
+    "fastapi", "starlette", "pydantic", "pydantic_settings", "sqlalchemy",
+    "alembic", "asyncpg", "jwt", "httpx", "uvicorn",
+]
+
+[[tool.importlinter.contracts]]
+name = "application : ni infrastructure, ni api, ni web, ni persistance"
+type = "forbidden"
+source_modules = ["{{ python_module }}.application"]
+forbidden_modules = [
+    "{{ python_module }}.infrastructure",
+    "{{ python_module }}.api",
+    "fastapi", "starlette", "pydantic", "pydantic_settings", "sqlalchemy",
+    "alembic", "asyncpg", "jwt", "httpx", "uvicorn",
+]

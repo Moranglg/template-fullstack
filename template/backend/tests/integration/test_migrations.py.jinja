@@ -1,0 +1,28 @@
+from typing import Any
+
+import pytest
+from alembic.autogenerate import compare_metadata
+from alembic.migration import MigrationContext
+from sqlalchemy import Connection
+
+from {{ python_module }}.infrastructure.db.engine import create_engine
+from {{ python_module }}.infrastructure.db.models import Base
+
+pytestmark = pytest.mark.integration
+
+
+def _schema_diff(connection: Connection) -> list[Any]:
+    return list(compare_metadata(MigrationContext.configure(connection), Base.metadata))
+
+
+async def test_migrations_match_the_models(database_url: str) -> None:
+    """Échoue si un modèle SQLAlchemy a changé sans migration Alembic correspondante.
+
+    Correctif : `alembic revision --autogenerate -m "..."`, puis relire la migration.
+    """
+    engine = create_engine(database_url)
+    async with engine.connect() as connection:
+        diff = await connection.run_sync(_schema_diff)
+    await engine.dispose()
+
+    assert diff == []

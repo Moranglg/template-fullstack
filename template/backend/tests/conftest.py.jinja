@@ -1,0 +1,34 @@
+from collections.abc import AsyncIterator
+
+import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+
+from {{ python_module }}.api.dependencies import get_token_verifier, get_uow
+from {{ python_module }}.main import create_app
+
+from .fakes import VALID_TOKEN, FakeTokenVerifier, InMemoryUnitOfWork
+
+
+@pytest.fixture
+def uow() -> InMemoryUnitOfWork:
+    return InMemoryUnitOfWork()
+
+
+@pytest.fixture
+def app(uow: InMemoryUnitOfWork) -> FastAPI:
+    application = create_app()
+    application.dependency_overrides[get_uow] = lambda: uow
+    application.dependency_overrides[get_token_verifier] = FakeTokenVerifier
+    return application
+
+
+@pytest.fixture
+async def client(app: FastAPI) -> AsyncIterator[AsyncClient]:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        yield c
+
+
+@pytest.fixture
+def auth_headers() -> dict[str, str]:
+    return {"Authorization": f"Bearer {VALID_TOKEN}"}

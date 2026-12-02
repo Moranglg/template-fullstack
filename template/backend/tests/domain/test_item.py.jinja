@@ -1,0 +1,45 @@
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from {{ python_module }}.domain.items import NAME_MAX_LENGTH, InvalidItemError, Item
+
+
+def test_create_trims_and_normalises() -> None:
+    item = Item.create("  Clavier  ", "   ")
+
+    assert item.name == "Clavier"
+    assert item.description is None
+    assert item.created_at == item.updated_at
+
+
+@pytest.mark.parametrize("name", ["", "   ", "x" * (NAME_MAX_LENGTH + 1)])
+def test_create_rejects_invalid_name(name: str) -> None:
+    with pytest.raises(InvalidItemError):
+        Item.create(name)
+
+
+def test_update_changes_fields_and_timestamp() -> None:
+    created = datetime(2026, 1, 1, tzinfo=UTC)
+    item = Item.create("Clavier", now=created)
+
+    item.update("Souris", "sans fil", now=created + timedelta(hours=1))
+
+    assert item.name == "Souris"
+    assert item.description == "sans fil"
+    assert item.created_at == created
+    assert item.updated_at == created + timedelta(hours=1)
+
+
+def test_equality_is_based_on_identity() -> None:
+    item = Item.create("Clavier")
+    same = Item(
+        id=item.id,
+        name="autre nom",
+        description=None,
+        created_at=item.created_at,
+        updated_at=item.updated_at,
+    )
+
+    assert item == same
+    assert item != Item.create("Clavier")

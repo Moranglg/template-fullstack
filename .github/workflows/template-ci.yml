@@ -1,0 +1,126 @@
+# CI du dépôt du template : un projet fraîchement généré doit passer ses propres contrôles.
+#   - template-check : génère un projet (copier copy, valeurs par défaut) puis lance `just check`
+#                      dedans (lint, typage, architecture, tests avec PostgreSQL via Docker).
+#   - template-trivy : construit les images de production du projet généré et les scanne avec
+#                      Trivy (échec sur toute vulnérabilité CRITICAL/HIGH corrigeable).
+# Pour bloquer un merge, rendez ces deux checks obligatoires dans la protection de main.
+#
+# Les actions sont épinglées par SHA ; Renovate (renovate.json à la racine) les tient à jour,
+# ainsi que la version de copier ci-dessous.
+
+name: Template CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: template-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # renovate: datasource=pypi depName=copier
+  COPIER_VERSION: "9.19.1"
+  # Seule question sans valeur par défaut : le slug, le module Python et les ports en dérivent.
+  PROJECT_NAME: "Projet CI"
+
+jobs:
+  template-check:
+    name: template-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: renovate.json racine aligné sur celui du projet généré
+        run: python3 .github/scripts/check_renovate_sync.py
+
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          enable-cache: true
+          cache-dependency-glob: template/backend/pyproject.toml.jinja
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+
+      # --vcs-ref=HEAD : le code de ce commit (ou de la PR), pas le dernier tag du template.
+      - name: Générer un projet (copier copy, valeurs par défaut)
+        run: >-
+          uvx "copier==${COPIER_VERSION}" copy --trust --defaults --vcs-ref=HEAD
+          --data "project_name=${PROJECT_NAME}" . "${RUNNER_TEMP}/app"
+
+      # La variable CI (définie par GitHub) rend les tests d'intégration obligatoires : Docker
+      # est disponible sur les runners ubuntu.
+      - name: just check (dans le projet généré)
+        working-directory: ${{ runner.temp }}/app
+        run: just check
+
+  template-trivy:
+    name: template-trivy
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+
+      - name: Générer un projet (copier copy, valeurs par défaut)
+        run: >-
+          uvx "copier==${COPIER_VERSION}" copy --trust --defaults --vcs-ref=HEAD
+          --data "project_name=${PROJECT_NAME}" . "${RUNNER_TEMP}/app"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Construire l'image de production du backend
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ runner.temp }}/app/backend
+          target: prod
+          load: true
+          push: false
+          tags: template-backend:ci
+          cache-from: type=gha,scope=template-backend
+          cache-to: type=gha,mode=max,scope=template-backend
+
+      - name: Construire l'image de production du frontend
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ runner.temp }}/app/frontend
+          target: prod
+          load: true
+          push: false
+          tags: template-frontend:ci
+          cache-from: type=gha,scope=template-frontend
+          cache-to: type=gha,mode=max,scope=template-frontend
+
+      - name: Scanner l'image du backend
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: template-backend:ci
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
+
+      # Scanné même si le backend a échoué : le rapport donne tout d'un coup.
+      - name: Scanner l'image du frontend
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: template-frontend:ci
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table

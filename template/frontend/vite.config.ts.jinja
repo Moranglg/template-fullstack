@@ -1,0 +1,26 @@
+import react from '@vitejs/plugin-react';
+// `vitest/config` = `defineConfig` de Vite + la section `test` typée.
+import { defineConfig } from 'vitest/config';
+
+// En Docker, le backend est joignable via le nom de service `backend`.
+const apiTarget = process.env.API_PROXY_TARGET ?? 'http://localhost:{{ backend_port }}';
+
+export default defineConfig({
+  plugins: [react()],
+  server: {
+    host: true,
+    port: {{ frontend_port }},
+    strictPort: true,
+    // Les bind mounts Docker sous Windows/macOS ne propagent pas toujours les événements fichiers.
+    watch: { usePolling: process.env.VITE_USE_POLLING === 'true' },
+    // Même origine pour le front et l'API : pas de CORS en dev.
+    proxy: { '/api': { target: apiTarget, changeOrigin: true } },
+  },
+  preview: { port: {{ frontend_port }} },
+  test: {
+    environment: 'jsdom',
+    setupFiles: ['./src/test/setup.ts'],
+    restoreMocks: true,
+    unstubGlobals: true,
+  },
+});

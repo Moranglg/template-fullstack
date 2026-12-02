@@ -1,0 +1,60 @@
+"""Tests d'intégration : un vrai PostgreSQL démarré par testcontainers (Docker requis).
+
+Sans Docker, ces tests sont ignorés en local mais échouent en CI (variable `CI` définie),
+pour qu'un runner mal configuré ne passe pas au vert sans les avoir exécutés.
+"""
+
+import os
+from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from testcontainers.community.postgres import PostgresContainer
+
+from {{ python_module }}.infrastructure.db.engine import create_engine, create_session_factory
+
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+# Même image que docker-compose.yml ; Renovate tient les deux à jour (renovate.json).
+POSTGRES_IMAGE = (
+    "postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73"
+)
+
+
+def _migrate(database_url: str) -> None:
+    config = Config(BACKEND_DIR / "alembic.ini")
+    config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
+    config.attributes["configure_logger"] = False
+    command.upgrade(config, "head")
+
+
+@pytest.fixture(scope="session")
+def database_url() -> Iterator[str]:
+    """Une base pour toute la session, au schéma créé par les migrations Alembic."""
+    try:
+        # Le client Docker est créé dès le constructeur : il doit être dans le `try`.
+        container = PostgresContainer(POSTGRES_IMAGE, driver="asyncpg")
+        container.start()
+    except Exception as exc:
+        if os.environ.get("CI"):
+            raise
+        pytest.skip(f"Docker indisponible, tests d'intégration ignorés ({exc})")
+    try:
+        url = container.get_connection_url()
+        _migrate(url)
+        yield url
+    finally:
+        container.stop()
+
+
+@pytest.fixture
+async def session_factory(database_url: str) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    """Fabrique de sessions sur une base vidée avant chaque test."""
+    engine = create_engine(database_url)
+    async with engine.begin() as connection:
+        await connection.execute(text("TRUNCATE TABLE items"))
+    yield create_session_factory(engine)
+    await engine.dispose()
