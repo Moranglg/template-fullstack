@@ -132,6 +132,10 @@ uvx pre-commit install   # installe les hooks pre-commit et pre-push
 des fichiers, Ruff, Pyright, import-linter, Biome, tsc, dependency-cruiser. À chaque push :
 pytest avec le seuil de couverture, et Vitest. Tout lancer : `uvx pre-commit run --all-files --hook-stage pre-push`.
 
+### Hooks Claude Code
+
+`.claude/settings.json` : après chaque modification de fichier par Claude Code, le fichier est formaté (Ruff pour un `.py`, Biome pour un `.ts`/`.tsx` : `scripts/hooks/format_file.py`) ; quand Claude termine sa réponse, si `git status` montre des modifications, `just check-fast` est lancé et ses erreurs lui sont renvoyées pour qu'il les corrige (`scripts/hooks/check_on_stop.py`, une seule relance, dépôt git requis).
+
 ### Intégration continue
 
 `.github/workflows/ci.yml` lance `just check` et scanne les images de production avec
